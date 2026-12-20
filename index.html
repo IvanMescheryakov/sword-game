@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>3D Sword Duel Cam</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; color: white; font-family: sans-serif; user-select: none; }
+        #ui { position: absolute; top: 15px; left: 0; width: 100%; pointer-events: none; z-index: 5; text-align: center; }
+        .bars-container { display: flex; justify-content: space-between; padding: 0 5%; }
+        .bar-box { width: 42%; text-align: left; }
+        .bar { width: 100%; height: 18px; background: rgba(0,0,0,0.6); border: 2px solid #ccc; border-radius: 4px; overflow: hidden; margin-top: 4px; }
+        #playerHp { background: linear-gradient(90deg, #2e7d32, #66bb6a); height: 100%; width: 100%; transition: width 0.2s; }
+        #botHp { background: linear-gradient(90deg, #c62828, #ef5350); height: 100%; width: 100%; transition: width 0.2s; }
+        #status { font-size: 22px; font-weight: bold; margin-top: 20px; text-shadow: 0 2px 6px #000; letter-spacing: 1px; }
+        #startBtn { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 18px 36px; font-size: 20px; font-weight: bold; background: #d32f2f; color: white; border: 2px solid #ff8a80; border-radius: 12px; cursor: pointer; z-index: 10; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+        #camPreview { position: absolute; bottom: 15px; right: 15px; width: 90px; height: 120px; border: 2px solid rgba(255,255,255,0.4); border-radius: 8px; transform: scaleX(-1); z-index: 5; object-fit: cover; background: #111; }
+    </style>
+    <!-- Подключаем Three.js -->
+    <script src="https://cloudflare.com"></script>
+</head>
+<body>
+
+<div id="ui">
+    <div class="bars-container">
+        <div class="bar-box">
+            <div>ВЫ</div>
+            <div class="bar"><div id="playerHp"></div></div>
+        </div>
+        <div class="bar-box" style="text-align: right;">
+            <div>РЫЦАРЬ</div>
+            <div class="bar"><div id="botHp"></div></div>
+        </div>
+    </div>
+    <div id="status">Нажмите СТАРТ и поставьте телефон</div>
+</div>
+
+<button id="startBtn">В БОЙ (3D)</button>
+<video id="camPreview" autoplay playsinline></video>
+
+<script>
+const video = document.getElementById('camPreview');
+const statusEl = document.getElementById('status');
+const startBtn = document.getElementById('startBtn');
+
+// --- НАСТРОЙКА 3D СЦЕНЫ (THREE.JS) ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x161822);
+scene.fog = new THREE.FogExp2(0x161822, 0.08);
+
+const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.set(0, 1.7, 2.5); // Вид от первого лица
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+// Освещение
+const ambientLight = new THREE.AmbientLight(0x404050, 1.2);
+scene.add(ambientLight);
+
+const dirLight = new THREE.DirectionalLight(0xffeedd, 1.5);
+dirLight.position.set(3, 6, 4);
+dirLight.castShadow = true;
+scene.add(dirLight);
+
+const rimLight = new THREE.PointLight(0xff5500, 1.5, 10); // Отсвет факела сзади
+rimLight.position.set(-2, 2, -3);
+scene.add(rimLight);
+
+// Пол арены
+const floorGeo = new THREE.PlaneGeometry(20, 20);
+const floorMat = new THREE.MeshStandardMaterial({ color: 0x262936, roughness: 0.8 });
+const floor = new THREE.Mesh(floorGeo, floorMat);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// Функция создания 3D-меча
+function createSword(bladeColor, glowColor) {
+    const swordGroup = new THREE.Group();
+
+    // Рукоять
+    const gripGeo = new THREE.CylinderGeometry(0.03, 0.035, 0.35, 8);
+    const gripMat = new THREE.MeshStandardMaterial({ color: 0x3e2723, roughness: 0.9 });
+    const grip = new THREE.Mesh(gripGeo, gripMat);
+    grip.position.y = 0.15;
+    swordGroup.add(grip);
+
+    // Гарда
+    const guardGeo = new THREE.BoxGeometry(0.32, 0.04, 0.06);
+    const guardMat = new THREE.MeshStandardMaterial({ color: 0xffb300, metalness: 0.8, roughness: 0.3 });
+    const guard = new THREE.Mesh(guardGeo, guardMat);
+    guard.position.y = 0.33;
+    swordGroup.add(guard);
+
+    // Клинок
+    const bladeGeo = new THREE.BoxGeometry(0.07, 1.15, 0.015);
+    const bladeMat = new THREE.MeshStandardMaterial({ 
+        color: bladeColor, 
+        emissive: glowColor,
+        emissiveIntensity: 0.2,
+        metalness: 0.9, 
+        roughness: 0.2 
+    });
+    const blade = new THREE.Mesh(bladeGeo, bladeMat);
+    blade.position.y = 0.92;
+    blade.castShadow = true;
+    swordGroup.add(blade);
+
+    return swordGroup;
+}
+
+// --- СОЗДАНИЕ 3D-БОТА (РЫЦАРЯ) ---
+const botGroup = new THREE.Group();
+botGroup.position.set(0, 0, -0.8);
+scene.add(botGroup);
+
+const armorMat = new THREE.MeshStandardMaterial({ color: 0x37474f, metalness: 0.7, roughness: 0.4 });
+const darkMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9 });
+
+// Торс
+const torso = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.95, 0.45), armorMat);
+torso.position.y = 1.25;
+torso.castShadow = true;
+botGroup.add(torso);
+
+// Голова (Шлем)
+const headGroup = new THREE.Group();
+headGroup.position.set(0, 1.95, 0);
+const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.45, 0.45), armorMat);
+const visor = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.08, 0.05), darkMat);
+visor.position.set(0, 0.02, 0.22);
+headGroup.add(helmet, visor);
+botGroup.add(headGroup);
+
+// Наплечники
+const shoulderL = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), armorMat);
+shoulderL.position.set(-0.48, 1.65, 0);
+const shoulderR = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), armorMat);
+shoulderR.position.set(0.48, 1.65, 0);
+botGroup.add(shoulderL, shoulderR);
+
+// Рука и меч бота
+const botSwordPivot = new THREE.Group();
+botSwordPivot.position.set(0.5, 1.4, 0.2);
+const botSword = createSword(0xe0e0e0, 0xff1744);
+botSwordPivot.add(botSword);
+botGroup.add(botSwordPivot);
+
+// --- МЕЧ ИГРОКА (ОТ ПЕРВОГО ЛИЦА) ---
+const playerSwordPivot = new THREE.Group();
+playerSwordPivot.position.set(0.4, 1.1, 1.8); // Справа снизу перед камерой
+const playerSword = createSword(0xffffff, 0x00e5ff);
+playerSwordPivot.add(playerSword);
+scene.add(playerSwordPivot);
+
+// Целевые углы для плавной анимации (Lerp)
+let targetPlayerRot = { x: -0.3, y: 0.2, z: 0.3 };
+let targetPlayerPos = { x: 0.4, y: 1.1, z: 1.8 };
+
+let targetBotRot = { x: -0.2, y: 0, z: -0.3 };
+let botBodyTilt = 0;
+let shakeIntensity = 0;
+
+// --- ЛОГИКА ИГРЫ И КАМЕРЫ ---
+const motionCanvas = document.createElement('canvas');
+const mCtx = motionCanvas.getContext('2d');
+motionCanvas.width = 64;
+motionCanvas.height = 48;
+
+let prevFrame = null;
+let gameActive = false;
+let playerHp = 100;
+let botHp = 100;
+let actionTimer = 0;
+
+let botState = 'WAIT'; // WAIT, PREPARE, ATTACK, STUNNED
+let botDirection = 'LEFT';
+let botTimer = 90;
+
+startBtn.addEventListener('click', async () => {
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+        video.srcObject = stream;
+        startBtn.style.display = 'none';
+        gameActive = true;
+        statusEl.innerText = 'Машите рукой для удара или блока!';
+    } catch (err) {
+        alert('Нужен HTTPS для камеры! Ошибка: ' + err);
+    }
+});
+
+function detectMotion() {
+    if (video.readyState !== video.HAVE_ENOUGH_DATA) return;
+
+    mCtx.save();
+    mCtx.scale(-1, 1);
+    mCtx.drawImage(video, -motionCanvas.width, 0, motionCanvas.width, motionCanvas.height);
+    mCtx.restore();
+
+    const currentFrame = mCtx.getImageData(0, 0, motionCanvas.width, motionCanvas.height).data;
+
+    if (prevFrame && actionTimer <= 0) {
+        let sumX = 0, sumY = 0, count = 0;
+
+        for (let y = 0; y < motionCanvas.height; y++) {
+            for (let x = 0; x < motionCanvas.width; x++) {
+                const i = (y * motionCanvas.width + x) * 4;
+                const diff = Math.abs(currentFrame[i] - prevFrame[i]);
+                if (diff > 40) {
+                    sumX += x;
+                    sumY += y;
+                    count++;
+                }
+            }
+        }
+
+        if (count > 75) {
+            const avgX = sumX / count;
+            const avgY = sumY / count;
+
+            if (avgX < motionCanvas.width * 0.35) triggerPlayerMove('LEFT');
+            else if (avgX > motionCanvas.width * 0.65) triggerPlayerMove('RIGHT');
+            else if (avgY < motionCanvas.height * 0.4) triggerPlayerMove('UP');
+        }
+    }
+    prevFrame = new Uint8ClampedArray(currentFrame);
+}
+
+function triggerPlayerMove(dir) {
+    actionTimer = 22;
+
+    // Задаем 3D-анимацию взмаха игрока
+    if (dir === 'LEFT') {
+        targetPlayerPos = { x: -0.4, y: 1.3, z: 1.4 };
+        targetPlayerRot = { x: -1.1, y: -0.8, z: 1.2 };
+    } else if (dir === 'RIGHT') {
+        targetPlayerPos = { x: 0.4, y: 1.3, z: 1.4 };
+        targetPlayerRot = { x: -1.1, y: 0.8, z: -1.2 };
+    } else if (dir === 'UP') {
+        targetPlayerPos = { x: 0, y: 1.5, z: 1.4 };
+        targetPlayerRot = { x: -1.4, y: 0, z: 0 };
+    }
+
+    // Проверка попадания или парирования
+    if (botState === 'ATTACK') {
+        if (dir === botDirection) {
+            botState = 'STUNNED';
+            botTimer = 100;
+            shakeIntensity = 0.12;
+            statusEl.innerText = 'ПАРИРОВАНИЕ! ВРАГ ОГЛУШЕН!';
+            statusEl.style.color = '#00e5ff';
+        }
+    } else if (botState === 'STUNNED' || botState === 'WAIT') {
+        botHp -= 15;
+        document.getElementById('botHp').style.width = Math.max(0, botHp) + '%';
+        shakeIntensity = 0.08;
+        botBodyTilt = -0.35; // Бот отшатывается назад
+        armorMat.emissive.setHex(0x880000); // Вспышка урона
+        setTimeout(() => armorMat.emissive.setHex(0x000000), 150);
+
+        statusEl.innerText = 'ТОЧНЫЙ УДАР!';
+        statusEl.style.color = '#ffeb3b';
+        if (botHp <= 0) endGame('ПОБЕДА! РЫЦАРЬ ПОВЕРЖЕН!');
+    }
+}
+
+function updateBot() {
+    botTimer--;
+
+    // Плавный возврат тела бота в исходное положение
+    botBodyTilt += (0 - botBodyTilt) * 0.1;
+    botGroup.rotation.x = botBodyTilt;
+
+    if (botState === 'STUNNED') {
+        headGroup.rotation.x = 0.4; // Опустил голову
+        targetBotRot = { x: 0.5, y: 0.3, z: -0.8 };
+    } else {
+        headGroup.rotation.x = 0;
+    }
+
+    if (botTimer <= 0) {
+        if (botState === 'WAIT' || botState === 'STUNNED') {
+            botState = 'PREPARE';
+            const dirs = ['LEFT', 'RIGHT', 'UP'];
+            botDirection = dirs[Math.floor(Math.random() * dirs.length)];
+            botTimer = 55; // Время на подготовку игрока
+
+            // Анимация замаха бота (зеркально для игрока)
+            if (botDirection === 'LEFT') targetBotRot = { x: -0.2, y: 0.5, z: -1.3 };
+            if (botDirection === 'RIGHT') targetBotRot = { x: -0.2, y: -0.5, z: 1.3 };
+            if (botDirection === 'UP') targetBotRot = { x: 0.6, y: 0, z: 0 };
+
+            let dirText = botDirection === 'LEFT' ? 'СЛЕВА' : (botDirection === 'RIGHT' ? 'СПРАВА' : 'СВЕРХУ');
+            statusEl.innerText = `БЛОКИРУЙТЕ ${dirText}!`;
+            statusEl.style.color = '#ff5252';
+
+        } else if (botState === 'PREPARE') {
+            botState = 'ATTACK';
+            botTimer = 18; // Окно удара
+
+            // Бот рубит вперед
+            if (botDirection === 'LEFT') targetBotRot = { x: -1.3, y: -0.6, z: 0.5 };
+            if (botDirection === 'RIGHT') targetBotRot = { x: -1.3, y: 0.6, z: -0.5 };
+            if (botDirection === 'UP') targetBotRot = { x: -1.5, y: 0, z: 0 };
+
+        } else if (botState === 'ATTACK') {
+            // Игрок пропустил удар
+            playerHp -= 20;
+            shakeIntensity = 0.2;
+            document.getElementById('playerHp').style.width = Math.max(0, playerHp) + '%';
+            statusEl.innerText = 'ВЫ ПОЛУЧИЛИ УРОН!';
+            statusEl.style.color = '#f44336';
+            
+            botState = 'WAIT';
+            botTimer = 75;
+            targetBotRot = { x: -0.2, y: 0, z: -0.3 };
+
+            if (playerHp <= 0) endGame('ВЫ ПАЛИ В БОЮ!');
+        }
+    }
+}
+
+function updateAnimations() {
+    // Возврат меча игрока в боевую стойку
+    if (actionTimer > 0) {
+        actionTimer--;
+    } else {
+        targetPlayerPos = { x: 0.4, y: 1.1, z: 1.8 };
+        targetPlayerRot = { x: -0.3, y: 0.2, z: 0.3 };
+    }
+
+    // Плавная интерполяция (Lerp) меча игрока
+    playerSwordPivot.position.x += (targetPlayerPos.x - playerSwordPivot.position.x) * 0.25;
+    playerSwordPivot.position.y += (targetPlayerPos.y - playerSwordPivot.position.y) * 0.25;
+    playerSwordPivot.position.z += (targetPlayerPos.z - playerSwordPivot.position.z) * 0.25;
+
+    playerSwordPivot.rotation.x += (targetPlayerRot.x - playerSwordPivot.rotation.x) * 0.25;
+    playerSwordPivot.rotation.y += (targetPlayerRot.y - playerSwordPivot.rotation.y) * 0.25;
+    playerSwordPivot.rotation.z += (targetPlayerRot.z - playerSwordPivot.rotation.z) * 0.25;
+
+    // Плавная интерполяция меча бота
+    botSwordPivot.rotation.x += (targetBotRot.x - botSwordPivot.rotation.x) * 0.2;
+    botSwordPivot.rotation.y += (targetBotRot.y - botSwordPivot.rotation.y) * 0.2;
+    botSwordPivot.rotation.z += (targetBotRot.z - botSwordPivot.rotation.z) * 0.2;
+
+    // Дыхание бота в ожидании
+    if (botState === 'WAIT') {
+        botGroup.position.y = Math.sin(Date.now() * 0.004) * 0.03;
+    }
+
+    // Тряска камеры при ударах
+    if (shakeIntensity > 0.001) {
+        camera.position.x = (Math.random() - 0.5) * shakeIntensity;
+        camera.position.y = 1.7 + (Math.random() - 0.5) * shakeIntensity;
+        shakeIntensity *= 0.85;
+    } else {
+        camera.position.x = 0;
+        camera.position.y = 1.7;
+    }
+}
+
+function endGame(text) {
+    gameActive = false;
+    statusEl.innerText = text;
+    startBtn.innerText = 'СРАЗИТЬСЯ СНОВА';
+    startBtn.style.display = 'block';
+    playerHp = 100;
+    botHp = 100;
+    document.getElementById('playerHp').style.width = '100%';
+    document.getElementById('botHp').style.width = '100%';
+    botState = 'WAIT';
+    targetBotRot = { x: -0.2, y: 0, z: -0.3 };
+}
+
+// Адаптация под поворот экрана телефона
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// Главный цикл рендера
+function animate() {
+    requestAnimationFrame(animate);
+    if (gameActive) {
+        detectMotion();
+        updateBot();
+    }
+    updateAnimations();
+    renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
